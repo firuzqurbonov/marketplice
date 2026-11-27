@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cartTotal, courierReviewId, discounted, lineTotal, mediaUrl, rememberCourierReview } from '../src/lib/helpers.js';
+import { cartTotal, discounted, lineTotal, mediaUrl } from '../src/lib/helpers.js';
 import { api, errorMessage, getSession, saveSession } from '../src/lib/api.js';
 
 const storage = new Map();
@@ -18,12 +18,14 @@ test('media uses the frontend proxy and disallows script URLs', () => {
   assert.equal(mediaUrl('http://127.0.0.1:8001/media/avatar.png'), '/backend/media/avatar.png');
   assert.equal(mediaUrl('javascript:alert(1)'), null);
 });
-test('courier review links are scoped to both buyer and delivery', () => {
-  rememberCourierReview('buyer-one', 4, 12);
-  rememberCourierReview('buyer-one', 5, 13);
-  assert.equal(courierReviewId('buyer-one', 4), 12);
-  assert.equal(courierReviewId('buyer-one', 5), 13);
-  assert.equal(courierReviewId('buyer-two', 4), null);
+test('checkout errors preserve the code separately from the displayed message', async () => {
+  globalThis.fetch = async () => Response.json({
+    code: 'insufficient_balance', detail: 'Недостаточно денег в кошельке.',
+  }, { status: 400 });
+  await assert.rejects(
+    api('/customers/checkout/', { method: 'POST' }),
+    error => error.code === 'insufficient_balance' && error.message === 'Недостаточно денег в кошельке.',
+  );
 });
 test('expired session asks for login without retrying or refreshing a token', async () => {
   saveSession({ access: 'expired' });

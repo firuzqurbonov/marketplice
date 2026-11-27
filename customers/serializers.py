@@ -1,5 +1,6 @@
 from decimal import Decimal
 
+from drf_yasg.utils import swagger_serializer_method
 from rest_framework import serializers
 
 from couriers.serializers import DeliverySerializer
@@ -117,36 +118,59 @@ class PaymentSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class OrderPaymentSerializer(PaymentSerializer):
+    class Meta(PaymentSerializer.Meta):
+        ref_name = None
+
+
+class OrderDeliverySerializer(DeliverySerializer):
+    class Meta(DeliverySerializer.Meta):
+        ref_name = None
+
+
 class OrderSerializer(serializers.ModelSerializer):
     user = serializers.CharField(source='user.username', read_only=True)
-    items = serializers.SerializerMethodField()
+    status = serializers.ChoiceField(choices=Order.Status.choices, read_only=True)
+    items = OrderItemSerializer(source='orderitem_set', many=True, read_only=True)
     delivery = serializers.SerializerMethodField()
     payment = serializers.SerializerMethodField()
+    allowed_actions = serializers.SerializerMethodField()
 
     class Meta:
         model = Order
         fields = (
             'id', 'user', 'status', 'total_price', 'address', 'phone',
-            'items', 'payment', 'delivery', 'created_at',
+            'items', 'payment', 'delivery', 'allowed_actions', 'created_at',
         )
         read_only_fields = fields
 
-    def get_items(self, obj):
-        return OrderItemSerializer(
-            obj.orderitem_set.all(), many=True, context=self.context,
-        ).data
-
+    @swagger_serializer_method(serializer_or_field=OrderDeliverySerializer(allow_null=True))
     def get_delivery(self, obj):
         delivery = obj.delivery_set.order_by('id').first()
         if delivery:
-            return DeliverySerializer(delivery, context=self.context).data
+            return OrderDeliverySerializer(delivery, context=self.context).data
         return None
 
+    @swagger_serializer_method(serializer_or_field=OrderPaymentSerializer(allow_null=True))
     def get_payment(self, obj):
         payment = obj.payment_set.order_by('id').first()
         if payment:
-            return PaymentSerializer(payment, context=self.context).data
+            return OrderPaymentSerializer(payment, context=self.context).data
         return None
+
+    @swagger_serializer_method(serializer_or_field=serializers.ListField(
+        child=serializers.ChoiceField(choices=('receive', 'review_courier')),
+    ))
+    def get_allowed_actions(self, obj):
+        if obj.status == Order.Status.DELIVERED and obj.delivery_set.filter(
+            status=Delivery.Status.DELIVERED,
+        ).exists():
+            return ['receive']
+        if obj.status == Order.Status.RECEIVED and obj.delivery_set.filter(
+            courier__isnull=False,
+        ).exists():
+            return ['review_courier']
+        return []
 
 
 class CheckoutSerializer(serializers.Serializer):

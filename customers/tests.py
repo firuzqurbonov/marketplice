@@ -172,7 +172,9 @@ class CustomerTests(APITestCase):
     def test_checkout_with_insufficient_balance_preserves_cart_and_stock(self):
         self.wallet.balance = Decimal('1.00')
         self.wallet.save()
-        self.assertEqual(self.checkout().status_code, 400)
+        response = self.checkout()
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data['code'], 'insufficient_balance')
         self.wallet.refresh_from_db()
         self.product.refresh_from_db()
         self.assertEqual(self.wallet.balance, Decimal('1.00'))
@@ -184,7 +186,9 @@ class CustomerTests(APITestCase):
     def test_checkout_with_insufficient_stock_does_not_charge_wallet(self):
         self.product.stock = 1
         self.product.save()
-        self.assertEqual(self.checkout().status_code, 400)
+        response = self.checkout()
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data['code'], 'out_of_stock')
         self.wallet.refresh_from_db()
         self.assertEqual(self.wallet.balance, Decimal('1000.00'))
         self.assertFalse(Order.objects.exists())
@@ -277,3 +281,11 @@ class CustomerTests(APITestCase):
             paths['/customers/wallet/top-up/']['post']['parameters'][0]['in'],
             'body',
         )
+        order = response.data['definitions']['Order']['properties']
+        self.assertEqual(order['items']['type'], 'array')
+        self.assertIn('received', order['status']['enum'])
+        for name in ('payment', 'delivery'):
+            with self.subTest(name=name):
+                self.assertEqual(order[name]['type'], 'object')
+                self.assertTrue(order[name]['x-nullable'])
+        self.assertIn('400', paths['/customers/checkout/']['post']['responses'])

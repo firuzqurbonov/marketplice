@@ -12,6 +12,7 @@ from rest_framework.viewsets import ModelViewSet
 
 from couriers.models import CourierReview
 from couriers.serializers import CourierReviewSerializer
+from marketplace.api_errors import BusinessError, business_error_response
 from marketplace.models import (
     Cart, CartItem, Delivery, Favorite, Order, OrderItem, Payment, Product, Review,
 )
@@ -113,7 +114,15 @@ class CheckoutView(APIView):
 
     @swagger_auto_schema(
         operation_summary='Купить товары из корзины',
-        request_body=CheckoutSerializer, responses={201: OrderSerializer},
+        request_body=CheckoutSerializer,
+        responses={
+            201: OrderSerializer,
+            400: business_error_response(
+                'cart_empty, invalid_quantity, product_unavailable, invalid_price, '
+                'out_of_stock, order_total_limit, insufficient_balance, cart_changed. '
+                'Ошибки полей address и phone возвращаются по именам полей.',
+            ),
+        },
     )
     @transaction.atomic
     def post(self, request):
@@ -123,12 +132,12 @@ class CheckoutView(APIView):
         cart = Cart.objects.select_for_update().get(pk=cart.pk)
         items = list(cart.cartitem_set.select_for_update().order_by('id'))
         if not items:
-            raise ValidationError('Корзина пустая.')
+            raise BusinessError('cart_empty', 'Корзина пустая.')
 
         quantities = {}
         for item in items:
             if item.quantity < 1:
-                raise ValidationError('Количество товара должно быть положительным.')
+                raise BusinessError('invalid_quantity', 'Количество товара должно быть положительным.')
             quantities[item.product_id] = quantities.get(item.product_id, 0) + item.quantity
 
         products = Product.objects.select_for_update().select_related('shop').filter(
@@ -139,11 +148,11 @@ class CheckoutView(APIView):
         for product in products:
             quantity = quantities[product.pk]
             if not product.is_active or not product.shop.is_active:
-                raise ValidationError(f'Товар «{product.name}» недоступен.')
+                raise BusinessError('product_unavailable', f'Товар «{product.name}» недоступен.')
             if product.price < 0 or not 0 <= product.discount <= 100:
-                raise ValidationError(f'У товара «{product.name}» неверная цена или скидка.')
+                raise BusinessError('invalid_price', f'У товара «{product.name}» неверная цена или скидка.')
             if product.stock < quantity:
-                raise ValidationError(f'Недостаточно товара «{product.name}».')
+                raise BusinessError('out_of_stock', f'Недостаточно товара «{product.name}».')
             price = (
                 product.price * (100 - product.discount) / 100
             ).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
@@ -151,12 +160,12 @@ class CheckoutView(APIView):
             lines.append((product, quantity, price))
 
         if total > Decimal('9999999999.99'):
-            raise ValidationError('Превышена максимальная сумма заказа.')
+            raise BusinessError('order_total_limit', 'Превышена максимальная сумма заказа.')
         wallet, _ = Wallet.objects.get_or_create(user=request.user)
         if not Wallet.objects.filter(
             pk=wallet.pk, balance__gte=total,
         ).update(balance=F('balance') - total):
-            raise ValidationError('Недостаточно денег в кошельке.')
+            raise BusinessError('insufficient_balance', 'Недостаточно денег в кошельке.')
 
         for product, quantity, price in lines:
             updated = Product.objects.filter(
@@ -164,7 +173,7 @@ class CheckoutView(APIView):
                 shop__is_active=True, price=product.price, discount=product.discount,
             ).update(stock=F('stock') - quantity)
             if not updated:
-                raise ValidationError('Товар изменился. Проверь корзину и повтори покупку.')
+                raise BusinessError('cart_changed', 'Товар изменился. Проверь корзину и повтори покупку.')
 
         order = Order.objects.create(
             user=request.user, status='paid', total_price=total,
@@ -209,7 +218,11 @@ class OrderReceiveView(APIView):
 
     @swagger_auto_schema(
         operation_summary='Покупатель: получил заказ',
-        responses={200: OrderSerializer},
+        responses={
+            200: OrderSerializer,
+            400: business_error_response('order_not_delivered'),
+            404: 'Заказ не найден.',
+        },
     )
     @transaction.atomic
     def post(self, request, pk):
@@ -219,7 +232,7 @@ class OrderReceiveView(APIView):
         if order.status != 'delivered' or not Delivery.objects.filter(
             order=order, status='delivered',
         ).exists():
-            raise ValidationError('Курьер ещё не отметил заказ доставленным.')
+            raise BusinessError('order_not_delivered', 'Курьер ещё не отметил заказ доставленным.')
         order.status = 'received'
         order.save(update_fields=['status'])
         return Response(OrderSerializer(order, context={'request': request}).data)

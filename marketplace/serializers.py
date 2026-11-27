@@ -1,5 +1,6 @@
 from rest_framework import serializers
 from django.contrib.auth import get_user_model
+from drf_yasg.utils import swagger_serializer_method
 
 from .models import (
     Brand, Cart, CartItem, Category, Delivery, Favorite, Order,
@@ -10,11 +11,22 @@ from .models import (
 User = get_user_model()
 
 
+class ShopFilterSerializer(serializers.Serializer):
+    shop = serializers.IntegerField(required=False, min_value=1, help_text='ID магазина')
+
+
+class ProductFilterSerializer(ShopFilterSerializer):
+    category = serializers.IntegerField(required=False, min_value=1, help_text='ID категории')
+    catalog = serializers.BooleanField(required=False, help_text='Только активные товары открытых магазинов')
+    in_stock = serializers.BooleanField(required=False, help_text='Только товары в наличии')
+    mine = serializers.BooleanField(required=False, help_text='Только товары моих магазинов')
+
+
 class ShopSerializer(serializers.ModelSerializer):
     owner = serializers.CharField(source='owner.username', read_only=True)
     owner_id = serializers.PrimaryKeyRelatedField(
         source='owner', queryset=User.objects.all(),
-        write_only=True, required=False,
+        required=False,
     )
 
     class Meta:
@@ -47,7 +59,6 @@ class CategorySerializer(serializers.ModelSerializer):
     parent_id = serializers.PrimaryKeyRelatedField(
         source='parent',
         queryset=Category.objects.all(),
-        write_only=True,
         required=False,
         allow_null=True,
     )
@@ -56,6 +67,7 @@ class CategorySerializer(serializers.ModelSerializer):
         model = Category
         fields = ('id', 'shop', 'shop_id', 'parent', 'parent_id', 'name', 'image')
 
+    @swagger_serializer_method(serializer_or_field=serializers.CharField(allow_null=True))
     def get_parent(self, obj):
         if obj.parent:
             return obj.parent.name
@@ -104,11 +116,50 @@ class BrandSerializer(serializers.ModelSerializer):
         fields = ('id', 'name', 'logo')
 
 
+class ReviewSerializer(serializers.ModelSerializer):
+    user = serializers.CharField(source='user.username', read_only=True)
+    product = serializers.CharField(source='product.name', read_only=True)
+    product_id = serializers.PrimaryKeyRelatedField(
+        source='product', queryset=Product.objects.all(), write_only=True,
+    )
+    rating = serializers.IntegerField(min_value=1, max_value=5)
+
+    class Meta:
+        model = Review
+        fields = (
+            'id', 'user', 'product', 'product_id',
+            'rating', 'comment', 'created_at',
+        )
+
+    def validate(self, attrs):
+        product = attrs.get('product', getattr(self.instance, 'product', None))
+        user = self.context['request'].user
+        if self.instance and product.pk != self.instance.product_id:
+            raise serializers.ValidationError({
+                'product_id': 'Нельзя переносить отзыв на другой товар.',
+            })
+        if not OrderItem.objects.filter(
+            product=product, order__user=user,
+            order__status__in=('paid', 'shipping', 'delivered', 'received'),
+        ).exists():
+            raise serializers.ValidationError({
+                'product_id': 'Отзыв можно оставить после покупки товара.',
+            })
+        reviews = Review.objects.filter(user=user, product=product)
+        if self.instance:
+            reviews = reviews.exclude(pk=self.instance.pk)
+        if reviews.exists():
+            raise serializers.ValidationError({
+                'product_id': 'Ты уже оставил отзыв об этом товаре.',
+            })
+        return attrs
+
+
 class ProductSerializer(serializers.ModelSerializer):
     shop = ShopSerializer(read_only=True)
     category = CategorySerializer(read_only=True)
     brand = BrandSerializer(read_only=True)
-    reviews = serializers.SerializerMethodField()
+    reviews = ReviewSerializer(source='review_set', many=True, read_only=True)
     price = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=0)
     discount = serializers.IntegerField(min_value=0, max_value=100, required=False)
     stock = serializers.IntegerField(
@@ -140,11 +191,6 @@ class ProductSerializer(serializers.ModelSerializer):
             'brand', 'brand_id', 'name', 'description',
             'price', 'discount', 'stock', 'is_active', 'reviews', 'created_at',
         )
-
-    def get_reviews(self, obj):
-        return ReviewSerializer(
-            obj.review_set.all(), many=True, context=self.context,
-        ).data
 
     def validate(self, attrs):
         shop = attrs.get('shop', getattr(self.instance, 'shop', None))
@@ -209,45 +255,6 @@ class PaymentSerializer(serializers.ModelSerializer):
     class Meta:
         model = Payment
         fields = ('id', 'order', 'amount', 'method', 'status', 'created_at')
-
-
-class ReviewSerializer(serializers.ModelSerializer):
-    user = serializers.CharField(source='user.username', read_only=True)
-    product = serializers.CharField(source='product.name', read_only=True)
-    product_id = serializers.PrimaryKeyRelatedField(
-        source='product', queryset=Product.objects.all(), write_only=True,
-    )
-    rating = serializers.IntegerField(min_value=1, max_value=5)
-
-    class Meta:
-        model = Review
-        fields = (
-            'id', 'user', 'product', 'product_id',
-            'rating', 'comment', 'created_at',
-        )
-
-    def validate(self, attrs):
-        product = attrs.get('product', getattr(self.instance, 'product', None))
-        user = self.context['request'].user
-        if self.instance and product.pk != self.instance.product_id:
-            raise serializers.ValidationError({
-                'product_id': 'Нельзя переносить отзыв на другой товар.',
-            })
-        if not OrderItem.objects.filter(
-            product=product, order__user=user,
-            order__status__in=('paid', 'shipping', 'delivered', 'received'),
-        ).exists():
-            raise serializers.ValidationError({
-                'product_id': 'Отзыв можно оставить после покупки товара.',
-            })
-        reviews = Review.objects.filter(user=user, product=product)
-        if self.instance:
-            reviews = reviews.exclude(pk=self.instance.pk)
-        if reviews.exists():
-            raise serializers.ValidationError({
-                'product_id': 'Ты уже оставил отзыв об этом товаре.',
-            })
-        return attrs
 
 
 class DeliverySerializer(serializers.ModelSerializer):

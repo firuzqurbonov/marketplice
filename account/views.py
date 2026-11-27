@@ -1,9 +1,11 @@
 from django.contrib.auth import get_user_model
+from django.db.models import Exists, OuterRef
 from rest_framework import generics, permissions
 
+from marketplace.models import Shop
 from .models import Profile
 from .serializers import (
-    RegisterSerializer, ProfileSerializer, UserAdminSerializer,
+    CurrentUserSerializer, RegisterSerializer, ProfileSerializer, UserAdminSerializer,
 )
 
 
@@ -13,6 +15,16 @@ User = get_user_model()
 class RegisterView(generics.CreateAPIView):
     serializer_class = RegisterSerializer
     permission_classes = [permissions.AllowAny]
+
+
+class CurrentUserView(generics.RetrieveAPIView):
+    serializer_class = CurrentUserSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_object(self):
+        return User.objects.annotate(
+            has_shop=Exists(Shop.objects.filter(owner_id=OuterRef('pk'))),
+        ).get(pk=self.request.user.pk)
 
 
 class ProfileView(generics.RetrieveUpdateAPIView):

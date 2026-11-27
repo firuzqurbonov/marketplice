@@ -15,18 +15,6 @@ export const cartTotal = items => Number(items.reduce(
   (total, item) => total + discountedCents(item.product) * BigInt(item.quantity), 0n,
 )) / 100;
 
-export function courierReviewId(username, deliveryId) {
-  try { return JSON.parse(localStorage.getItem(`savdo-courier-reviews:${username}`) || '{}')[deliveryId] || null; }
-  catch { return null; }
-}
-export function rememberCourierReview(username, deliveryId, reviewId) {
-  let mapping;
-  try { mapping = JSON.parse(localStorage.getItem(`savdo-courier-reviews:${username}`) || '{}'); }
-  catch { mapping = {}; }
-  mapping[deliveryId] = reviewId;
-  localStorage.setItem(`savdo-courier-reviews:${username}`, JSON.stringify(mapping));
-}
-
 export const date = value => value ? new Intl.DateTimeFormat('ru-RU', {
   day: 'numeric', month: 'long', year: 'numeric',
 }).format(new Date(value)) : '';

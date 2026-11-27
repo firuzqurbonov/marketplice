@@ -11,13 +11,6 @@ export function saveSession(session) {
   window.dispatchEvent(new Event('savdo-session'));
 }
 
-export function tokenUserId(access) {
-  try {
-    const part = access.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
-    return JSON.parse(atob(part)).user_id;
-  } catch { return null; }
-}
-
 const translations = {
   'No active account found with the given credentials': 'Неверный логин или пароль.',
   'This field is required.': 'Заполните обязательное поле.',
@@ -32,7 +25,10 @@ const translations = {
 export function errorMessage(value) {
   if (typeof value === 'string') return translations[value] || value;
   if (Array.isArray(value)) return value.map(errorMessage).join(' ');
-  if (value && typeof value === 'object') return Object.values(value).map(errorMessage).join(' ');
+  if (value && typeof value === 'object') {
+    if ('detail' in value) return errorMessage(value.detail);
+    return Object.values(value).map(errorMessage).join(' ');
+  }
   return 'Не удалось выполнить действие. Попробуйте ещё раз.';
 }
 
@@ -41,11 +37,12 @@ export class ApiError extends Error {
     super(errorMessage(details));
     this.status = status;
     this.details = details;
+    this.code = typeof details?.code === 'string' ? details.code : null;
   }
 }
 
 export async function api(path, options = {}) {
-  const { method = 'GET', data, anonymous = false, probe = false, signal } = options;
+  const { method = 'GET', data, anonymous = false, signal } = options;
   const headers = new Headers();
   const session = getSession();
   if (!anonymous && session?.access) headers.set('Authorization', `Bearer ${session.access}`);
@@ -68,7 +65,6 @@ export async function api(path, options = {}) {
     }
     throw new ApiError(401, 'Сессия завершилась. Войдите в аккаунт ещё раз.');
   }
-  if (probe && response.status === 403) return null;
   if (response.status === 204) return {};
   let body;
   try { body = await response.json(); }
@@ -77,12 +73,11 @@ export async function api(path, options = {}) {
   return body;
 }
 
-export async function list(path) {
+export async function list(path, options) {
   let next = path;
   const rows = [];
-  let pages = 0;
-  while (next && pages++ < 100) {
-    const result = await api(next);
+  while (next) {
+    const result = await api(next, options);
     if (Array.isArray(result)) return result;
     rows.push(...(result.results || []));
     if (result.next) {

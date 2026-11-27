@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ArrowDownLeft, ArrowRight, ArrowUpRight, Camera, CheckCircle2, CreditCard, Heart, MapPin, Minus, PackageCheck, PackageOpen, Plus, ShoppingBag, Star, Trash2, Truck, UserRound, Wallet } from 'lucide-react';
 import { api } from '../lib/api';
-import { cartTotal, courierReviewId, date, discounted, initials, lineTotal, mediaUrl, money, navigate, rememberCourierReview, roleNames, time, toFormData } from '../lib/helpers';
+import { cartTotal, date, discounted, initials, lineTotal, mediaUrl, money, navigate, roleNames, time, toFormData } from '../lib/helpers';
 import { useStore, useTask } from '../context';
 import { ProductArt, ProductCard } from '../components/product';
 import CourierJoinCard from '../components/courier-join';
@@ -32,8 +32,10 @@ export function CartPage() {
 }
 
 function CheckoutModal({ total, onClose }) {
-  const { data, notify } = useStore();
-  const { run, busy, error } = useTask();
+  const { data, refresh } = useStore();
+  const { run, busy, error, errorCode } = useTask();
+  const needsWallet = errorCode === 'insufficient_balance' || total > Number(data.wallet.balance);
+  const needsCart = ['out_of_stock', 'product_unavailable', 'cart_empty', 'cart_changed', 'invalid_quantity', 'invalid_price'].includes(errorCode);
   const [address, setAddress] = useState(data.profile?.address || '');
   const [phone, setPhone] = useState(data.profile?.phone || '');
   const submit = async event => {
@@ -41,7 +43,7 @@ function CheckoutModal({ total, onClose }) {
     const result = await run(() => api('/customers/checkout/', { method: 'POST', data: { address, phone } }), 'Заказ оформлен! Можно следить за доставкой.');
     if (result) { onClose(); navigate('/orders'); }
   };
-  return <Modal title="Куда доставить заказ?" subtitle="Проверьте контакты, чтобы курьер смог с вами связаться." onClose={onClose}><form onSubmit={submit} className="form-stack"><Field label="Адрес доставки" required value={address} onChange={e => setAddress(e.target.value)} placeholder="Город, улица, дом, квартира" /><Field label="Телефон" type="tel" required maxLength={20} value={phone} onChange={e => setPhone(e.target.value)} placeholder="+992 …" /><div className="payment-choice"><CreditCard size={23} /><div><strong>Кошелёк Savdo</strong><p>Доступно {money(data.wallet.balance)}</p></div><CheckCircle2 size={19} /></div><div className="summary-row"><span>К оплате</span><strong>{money(total)}</strong></div><ErrorNote>{error}</ErrorNote><Button type="submit" busy={busy} className="full" disabled={total > Number(data.wallet.balance)}>Оплатить и оформить</Button>{total > Number(data.wallet.balance) && <Button variant="secondary" onClick={() => { onClose(); navigate('/wallet'); }}>Пополнить кошелёк</Button>}</form></Modal>;
+  return <Modal title="Куда доставить заказ?" subtitle="Проверьте контакты, чтобы курьер смог с вами связаться." onClose={onClose}><form onSubmit={submit} className="form-stack"><Field label="Адрес доставки" required value={address} onChange={e => setAddress(e.target.value)} placeholder="Город, улица, дом, квартира" /><Field label="Телефон" type="tel" required maxLength={20} value={phone} onChange={e => setPhone(e.target.value)} placeholder="+992 …" /><div className="payment-choice"><CreditCard size={23} /><div><strong>Кошелёк Savdo</strong><p>Доступно {money(data.wallet.balance)}</p></div><CheckCircle2 size={19} /></div><div className="summary-row"><span>К оплате</span><strong>{money(total)}</strong></div><ErrorNote>{error}</ErrorNote><Button type="submit" busy={busy} className="full" disabled={needsWallet || needsCart}>Оплатить и оформить</Button>{needsWallet && <Button variant="secondary" onClick={() => { onClose(); navigate('/wallet'); }}>Пополнить кошелёк</Button>}{needsCart && <Button variant="secondary" onClick={async () => { onClose(); await refresh(); }}>Обновить корзину</Button>}</form></Modal>;
 }
 
 export function WalletPage() {
@@ -64,14 +66,13 @@ export function OrdersPage({ onReview }) {
       <header><div><span className="eyebrow">ЗАКАЗ ОТ {date(order.created_at)}</span><h3>{money(order.total_price)}</h3></div><Status value={order.status} /></header>
       <div className="order-progress">{[['paid', 'Оплачен'], ['shipping', 'В пути'], ['delivered', 'Доставлен'], ['received', 'Получен']].map(([status, label], index) => <span key={status} className={['paid', 'shipping', 'delivered', 'received'].indexOf(order.status) >= index ? 'done' : ''}><i><CheckCircle2 size={15} /></i>{label}</span>)}</div>
       <div className="order-products">{order.items?.map(item => <div key={item.id} className="order-product"><div className="order-product-art sage"><ProductArt product={item.product} /></div><div><button className="product-title" onClick={() => navigate(`/product/${item.product.id}`)}>{item.product.name}</button><p>{item.quantity} шт. × {money(item.price)}</p></div><Button variant="ghost" icon={Star} onClick={() => onReview(item.product, item.product.reviews?.find(r => r.user === data.profile?.user))}>Отзыв</Button></div>)}</div>
-      <footer><div><p><MapPin size={15} />{order.address}</p>{order.delivery?.courier && <p><Truck size={15} />Курьер: {order.delivery.courier}</p>}</div><div className="button-row">{order.status === 'delivered' && <Button icon={PackageCheck} busy={busy} onClick={() => run(() => api(`/customers/orders/${order.id}/receive/`, { method: 'POST' }), 'Получение подтверждено. Спасибо за покупку!')}>Получил заказ</Button>}{order.status === 'received' && order.delivery?.courier && <Button variant="secondary" icon={Star} onClick={() => setCourierReview(order)}>Оценить курьера</Button>}</div></footer>
+      <footer><div><p><MapPin size={15} />{order.address}</p>{order.delivery?.courier && <p><Truck size={15} />Курьер: {order.delivery.courier}</p>}</div><div className="button-row">{order.allowed_actions?.includes('receive') && <Button icon={PackageCheck} busy={busy} onClick={() => run(() => api(`/customers/orders/${order.id}/receive/`, { method: 'POST' }), 'Получение подтверждено. Спасибо за покупку!')}>Получил заказ</Button>}{order.allowed_actions?.includes('review_courier') && order.delivery?.courier && <Button variant="secondary" icon={Star} onClick={() => setCourierReview(order)}>{data.myCourierReviews.some(review => review.delivery_id === order.delivery.id) ? 'Изменить отзыв о курьере' : 'Оценить курьера'}</Button>}</div></footer>
     </article>)}</div> : <Empty icon={PackageOpen} title="Первая покупка ещё впереди" text="После оформления заказа здесь появятся товары и статус доставки." action={<Button onClick={() => navigate('/catalog')}>Найти что-нибудь</Button>} />}
-    {courierReview && <ReviewModal type="courier" order={courierReview} existing={data.myCourierReviews.find(r => r.id === courierReviewId(data.profile?.user, courierReview.delivery.id))} onClose={() => setCourierReview(null)} />}
+    {courierReview && <ReviewModal type="courier" order={courierReview} existing={data.myCourierReviews.find(review => review.delivery_id === courierReview.delivery.id)} onClose={() => setCourierReview(null)} />}
   </>;
 }
 
 export function ReviewModal({ product, order, existing, type = 'product', onClose }) {
-  const { data } = useStore();
   const { run, busy, error } = useTask();
   const [rating, setRating] = useState(existing?.rating || 5);
   const [comment, setComment] = useState(existing?.comment || '');
@@ -81,10 +82,7 @@ export function ReviewModal({ product, order, existing, type = 'product', onClos
     const path = isCourier ? '/customers/courier-reviews/' : '/customers/reviews/';
     const payload = isCourier ? { delivery_id: order.delivery.id, rating, comment } : { product_id: product.id, rating, comment };
     const result = await run(() => api(existing ? `${path}${existing.id}/` : path, { method: existing ? 'PATCH' : 'POST', data: payload }), 'Спасибо! Ваш отзыв сохранён.');
-    if (result) {
-      if (isCourier) rememberCourierReview(data.profile?.user, order.delivery.id, result.data.id);
-      onClose();
-    }
+    if (result) onClose();
   }}><div className="review-stars"><Stars value={rating} interactive onChange={setRating} /><span>{['', 'Не понравилось', 'Могло быть лучше', 'Неплохо', 'Хорошо', 'Всё отлично'][rating]}</span></div><Field label="Ваши впечатления">{id => <textarea id={id} rows={4} value={comment} onChange={e => setComment(e.target.value)} placeholder="Что понравилось? Что можно улучшить?" />}</Field><ErrorNote>{error}</ErrorNote><Button type="submit" busy={busy} className="full">{existing ? 'Сохранить отзыв' : 'Опубликовать отзыв'}</Button></form></Modal>;
 }
 

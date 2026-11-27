@@ -9,6 +9,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from marketplace.api_errors import BusinessError, business_error_response
 from marketplace.models import Delivery, Order, Shop
 
 from .models import CourierProfile, CourierReview
@@ -32,15 +33,18 @@ class CourierJoinView(APIView):
 
     @swagger_auto_schema(
         operation_summary='Стать курьером',
-        responses={200: CourierProfileSerializer},
+        responses={
+            200: CourierProfileSerializer,
+            400: business_error_response('shop_owner или courier_role_unavailable'),
+        },
     )
     @transaction.atomic
     def post(self, request):
         user = User.objects.select_for_update().get(pk=request.user.pk)
         if Shop.objects.filter(owner=user).exists():
-            raise ValidationError('Владелец магазина не может одновременно быть курьером.')
+            raise BusinessError('shop_owner', 'Владелец магазина не может одновременно быть курьером.')
         if user.is_staff or user.is_superuser or user.role == User.Role.ADMIN:
-            raise ValidationError('Для работы курьером используй отдельный обычный аккаунт.')
+            raise BusinessError('courier_role_unavailable', 'Для работы курьером используй отдельный обычный аккаунт.')
         if user.role != User.Role.COURIER:
             user.role = User.Role.COURIER
             user.save(update_fields=['role'])
@@ -85,6 +89,17 @@ class CourierDeliveryListView(generics.ListAPIView):
             | Q(courier__isnull=True, status='pending', order__status='paid'),
         ).select_related('order__user', 'courier').order_by('-id')
 
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        courier = self.request.user
+        if courier.is_authenticated and courier.role == User.Role.COURIER:
+            context['acting_courier_id'] = courier.pk
+            context['can_accept'] = not (
+                CourierProfile.objects.filter(user=courier, is_available=False).exists()
+                or Delivery.objects.filter(courier=courier, status=Delivery.Status.IN_TRANSIT).exists()
+            )
+        return context
+
 
 class DeliveryAcceptView(APIView):
     """Курьер принимает свободную доставку и становится занятым."""
@@ -93,7 +108,11 @@ class DeliveryAcceptView(APIView):
 
     @swagger_auto_schema(
         operation_summary='Курьер: принять доставку',
-        responses={200: DeliverySerializer},
+        responses={
+            200: DeliverySerializer,
+            400: business_error_response('courier_busy, courier_unavailable, delivery_taken или order_changed'),
+            404: 'Свободная доставка с таким ID недоступна.',
+        },
     )
     @transaction.atomic
     def post(self, request, pk):
@@ -102,21 +121,23 @@ class DeliveryAcceptView(APIView):
             courier__isnull=True, status='pending', order__status='paid',
         )
         if Delivery.objects.filter(courier=request.user, status='in_transit').exists():
-            raise ValidationError('Сначала заверши текущую доставку.')
+            raise BusinessError('courier_busy', 'Сначала заверши текущую доставку.')
         profile, _ = CourierProfile.objects.get_or_create(user=request.user)
         if not CourierProfile.objects.filter(
             pk=profile.pk, is_available=True,
         ).update(is_available=False):
-            raise ValidationError('Сначала отметь себя свободным.')
+            raise BusinessError('courier_unavailable', 'Сначала отметь себя свободным.')
         updated = Delivery.objects.filter(
             pk=delivery.pk, courier__isnull=True, status='pending',
         ).update(courier=request.user, status='in_transit')
         if not updated:
-            raise ValidationError('Эту доставку уже принял другой курьер.')
+            raise BusinessError('delivery_taken', 'Эту доставку уже принял другой курьер.')
         if not Order.objects.filter(pk=delivery.order_id, status='paid').update(status='shipping'):
-            raise ValidationError('Заказ уже изменился.')
+            raise BusinessError('order_changed', 'Заказ уже изменился.')
         delivery.refresh_from_db()
-        return Response(DeliverySerializer(delivery).data)
+        return Response(DeliverySerializer(
+            delivery, context={'acting_courier_id': request.user.pk},
+        ).data)
 
 
 class DeliveryDeliverView(APIView):
@@ -126,7 +147,11 @@ class DeliveryDeliverView(APIView):
 
     @swagger_auto_schema(
         operation_summary='Курьер: доставлено',
-        responses={200: DeliverySerializer},
+        responses={
+            200: DeliverySerializer,
+            400: business_error_response('order_changed'),
+            404: 'Активная доставка для этого курьера не найдена.',
+        },
     )
     @transaction.atomic
     def post(self, request, pk):
@@ -140,7 +165,7 @@ class DeliveryDeliverView(APIView):
         if not Order.objects.filter(
             pk=delivery.order_id, status='shipping',
         ).update(status='delivered'):
-            raise ValidationError('Заказ уже изменился.')
+            raise BusinessError('order_changed', 'Заказ уже изменился.')
         CourierProfile.objects.filter(user=request.user).update(is_available=True)
         return Response(DeliverySerializer(delivery).data)
 

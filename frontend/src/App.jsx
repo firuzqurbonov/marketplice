@@ -38,6 +38,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', keyboard);
   }, []);
   useEffect(() => setMobileMenu(false), [route]);
+  useEffect(() => { if (!session) setReview(null); }, [session]);
   const nav = [
     ['/catalog', LayoutGrid, 'Каталог'], ['/favorites', Heart, 'Избранное'],
     ['/orders', Package, 'Мои заказы'], ['/wallet', Wallet, 'Кошелёк'],

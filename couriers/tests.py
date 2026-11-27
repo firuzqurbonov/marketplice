@@ -72,10 +72,13 @@ class CourierTests(APITestCase):
         }, format='json').status_code, 403)
 
     def test_accept_assigns_delivery_and_marks_courier_busy(self):
+        pending = self.client.get('/couriers/deliveries/').data['results'][0]
+        self.assertEqual(pending['allowed_actions'], ['accept'])
         response = self.accept()
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data['courier'], 'courier')
         self.assertEqual(response.data['status'], 'in_transit')
+        self.assertEqual(response.data['allowed_actions'], ['deliver'])
         self.profile.refresh_from_db()
         self.order.refresh_from_db()
         self.assertFalse(self.profile.is_available)
@@ -132,7 +135,9 @@ class CourierTests(APITestCase):
         self.assertEqual(self.deliver().status_code, 404)
 
     def test_customer_confirms_receipt_only_after_courier_delivery(self):
-        self.assertEqual(self.receive().status_code, 400)
+        response = self.receive()
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data['code'], 'order_not_delivered')
         self.client.force_authenticate(self.courier)
         self.assertEqual(self.accept().status_code, 200)
         self.assertEqual(self.deliver().status_code, 200)
@@ -143,6 +148,7 @@ class CourierTests(APITestCase):
         response = self.receive()
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data['status'], 'received')
+        self.assertEqual(response.data['allowed_actions'], ['review_courier'])
         self.order.refresh_from_db()
         self.assertEqual(self.order.status, 'received')
 
@@ -159,6 +165,9 @@ class CourierTests(APITestCase):
         response = self.client.post('/customers/courier-reviews/', payload, format='json')
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.data['courier'], 'courier')
+        self.assertEqual(response.data['delivery_id'], self.delivery.pk)
+        own_reviews = self.client.get('/customers/courier-reviews/').data['results']
+        self.assertEqual(own_reviews[0]['delivery_id'], self.delivery.pk)
         review_id = response.data['id']
         self.assertEqual(self.client.post(
             '/customers/courier-reviews/', payload, format='json',

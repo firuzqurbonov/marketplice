@@ -83,6 +83,14 @@ class Favorite(models.Model):
 
 
 class Order(models.Model):
+    class Status(models.TextChoices):
+        PENDING = 'pending'
+        PAID = 'paid'
+        SHIPPING = 'shipping'
+        DELIVERED = 'delivered'
+        RECEIVED = 'received'
+        CANCELLED = 'cancelled'
+
     user = models.ForeignKey(
         CustomUser,
         on_delete=models.PROTECT,
@@ -121,6 +129,11 @@ class Review(models.Model):
 
 
 class Delivery(models.Model):
+    class Status(models.TextChoices):
+        PENDING = 'pending'
+        IN_TRANSIT = 'in_transit'
+        DELIVERED = 'delivered'
+
     order = models.ForeignKey(Order, on_delete=models.PROTECT)
     courier = models.ForeignKey(
         CustomUser,

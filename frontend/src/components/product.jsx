@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ArrowLeft, Heart, Minus, Plus, ShoppingBag, Store, Truck } from 'lucide-react';
 import { api } from '../lib/api';
 import { date, discounted, mediaUrl, money, navigate } from '../lib/helpers';
-import { useStore, useTask } from '../context';
+import { useApiResource, useStore, useTask } from '../context';
 import { Button, Empty, IconButton, Stars, Status } from './ui';
 
 export function ProductArt({ product, kind, large = false }) {
@@ -81,11 +81,15 @@ export function ProductCard({ product }) {
 function StarLabel({ value }) { return <span className="star-label">★ {value.toFixed(1)}</span>; }
 
 export function ProductDetail({ id, onReview }) {
-  const { data, loading, requireAuth, identity } = useStore();
+  const { data, requireAuth, identity } = useStore();
   const { run, busy } = useTask();
   const [quantity, setQuantity] = useState(1);
-  const product = data.products.find(p => p.id === Number(id));
-  if (!product) return <Empty title={loading ? 'Загружаем товар…' : 'Товар недоступен'} text="Вернитесь в каталог и выберите другую находку." action={<Button onClick={() => navigate('/catalog')}>В каталог</Button>} />;
+  const { value: product, loading, error, retry } = useApiResource(
+    /^\d+$/.test(id) ? `/api/products/${id}/` : null,
+  );
+  if (loading) return <Empty title="Загружаем товар…" />;
+  if (error && error.status !== 404) return <Empty title="Не удалось загрузить товар" text={error.message} action={<Button onClick={retry}>Повторить</Button>} />;
+  if (!product) return <Empty title="Товар недоступен" text="Вернитесь в каталог и выберите другую находку." action={<Button onClick={() => navigate('/catalog')}>В каталог</Button>} />;
   const existing = data.cart.items?.find(item => item.product.id === product.id);
   const purchased = data.orders.some(order => order.items?.some(item => item.product.id === product.id));
   const ownReview = product.reviews?.find(review => review.user === identity?.username);

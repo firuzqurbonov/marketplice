@@ -161,10 +161,39 @@ class MarketplaceTests(APITestCase):
         self.assertEqual(response.status_code, 400)
         self.assertTrue(Shop.objects.filter(pk=self.shop.pk).exists())
 
+    def test_catalog_server_filters_and_sorts_discounted_prices(self):
+        self.client.force_authenticate(self.seller)
+        half_cent = Product.objects.create(
+            shop=self.shop, category=self.category,
+            name='Товар уценённый', description='One', price='0.29',
+            discount=50, stock=1,
+        )
+        cheaper = Product.objects.create(
+            shop=self.shop, category=self.category,
+            name='Товар дешёвый', description='Two', price='0.14', stock=1,
+        )
+        Product.objects.create(
+            shop=self.shop, category=self.category,
+            name='Товар без остатка', description='Three', price='0.10', stock=0,
+        )
+        response = self.client.get('/api/products/', {
+            'catalog': 'true', 'category': self.category.pk, 'shop': self.shop.pk,
+            'in_stock': 'true', 'search': 'ТОВАР', 'ordering': 'effective_price,id',
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [item['id'] for item in response.data['results']],
+            [cheaper.pk, half_cent.pk],
+        )
+        catalog = self.client.get('/api/products/?catalog=true')
+        self.assertNotIn(self.hidden_product.pk, [item['id'] for item in catalog.data['results']])
+
     def test_swagger_schema_supports_the_nested_serializers(self):
         response = self.client.get('/swagger/?format=openapi')
         self.assertEqual(response.status_code, 200)
         self.assertIn('/api/products/', response.data['paths'])
+        filters = response.data['paths']['/api/products/']['get']['parameters']
+        self.assertTrue({'shop', 'category', 'catalog', 'in_stock'} <= {entry['name'] for entry in filters})
 
 
 class MarketplaceAdminTests(APITestCase):

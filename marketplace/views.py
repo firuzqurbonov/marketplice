@@ -1,8 +1,14 @@
+import re
+
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models.deletion import ProtectedError
-from django.db.models import Avg, Count, Q, Sum
+from django.db.models import Avg, BigIntegerField, Count, F, Q, Sum
+from django.db.models.functions import Cast, Round
+from django.utils.decorators import method_decorator
+from drf_yasg.utils import swagger_auto_schema
 from rest_framework import permissions
+from rest_framework.filters import OrderingFilter, SearchFilter
 from rest_framework.permissions import BasePermission, IsAdminUser, SAFE_METHODS
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
@@ -15,10 +21,20 @@ from .serializers import (
     ShopSerializer,
     CategorySerializer,
     ProductSerializer,
+    ProductFilterSerializer,
+    ShopFilterSerializer,
 )
 
 
 User = get_user_model()
+
+
+class ProductSearchFilter(SearchFilter):
+    # SQLite's LIKE ignores case only for ASCII. iregex also handles Cyrillic.
+    lookup_prefixes = {'$': 'iregex'}
+
+    def get_search_terms(self, request):
+        return [re.escape(term) for term in super().get_search_terms(request)]
 
 
 class AdminOrReadOnly(BasePermission):
@@ -87,6 +103,7 @@ class ShopViewSet(ModelViewSet):
             )
 
 
+@method_decorator(name='list', decorator=swagger_auto_schema(query_serializer=ShopFilterSerializer))
 class CategoryViewSet(ModelViewSet):
     queryset = Category.objects.select_related(
         'shop__owner', 'parent',
@@ -127,14 +144,23 @@ class CategoryViewSet(ModelViewSet):
             raise ValidationError('Сначала удали связанные записи.')
 
 
+@method_decorator(
+    name='list',
+    decorator=swagger_auto_schema(
+        query_serializer=ProductFilterSerializer,
+        operation_description='Сортировка: ordering=-id, effective_price или -effective_price. '
+        'effective_price учитывает скидку и округление до дирамов.',
+    ),
+)
 class ProductViewSet(ModelViewSet):
     queryset = Product.objects.select_related(
         'shop__owner', 'category__shop__owner', 'category__parent', 'brand',
     ).prefetch_related('review_set__user').order_by('id')
     serializer_class = ProductSerializer
     permission_classes = [permissions.IsAuthenticated]
-    search_fields = ['name']
-    ordering_fields = ['id', 'name', 'price']
+    filter_backends = [ProductSearchFilter, OrderingFilter]
+    search_fields = ['$name', '$description', '$shop__name', '$category__name', '$brand__name']
+    ordering_fields = ['id', 'name', 'price', 'effective_price']
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -148,26 +174,29 @@ class ProductViewSet(ModelViewSet):
             else:
                 queryset = queryset.filter(shop__owner_id=self.request.user.pk)
 
-        shop = self.request.query_params.get('shop')
-        category = self.request.query_params.get('category')
+        filters = ProductFilterSerializer(data=self.request.query_params)
+        filters.is_valid(raise_exception=True)
+        values = filters.validated_data
+        if 'shop' in values:
+            queryset = queryset.filter(shop_id=values['shop'])
+        if 'category' in values:
+            queryset = queryset.filter(category_id=values['category'])
+        if values.get('catalog'):
+            queryset = queryset.filter(is_active=True, shop__is_active=True)
+        if values.get('in_stock'):
+            queryset = queryset.filter(stock__gt=0)
+        if values.get('mine'):
+            queryset = queryset.filter(shop__owner_id=self.request.user.pk)
 
-        if shop:
-            try:
-                shop_id = int(shop)
-            except ValueError:
-                raise ValidationError({'shop': 'Укажи ID числом.'})
-
-            queryset = queryset.filter(shop_id=shop_id)
-
-        if category:
-            try:
-                category_id = int(category)
-            except ValueError:
-                raise ValidationError({
-                    'category': 'Укажи ID числом.',
-                })
-
-            queryset = queryset.filter(category_id=category_id)
+        ordering = self.request.query_params.get('ordering', '').split(',')
+        if any(field.strip().lstrip('-') == 'effective_price' for field in ordering):
+            price_in_cents = Cast(Round(F('price') * 100), BigIntegerField())
+            queryset = queryset.annotate(
+                effective_price=Cast(
+                    (price_in_cents * (100 - F('discount')) + 50) / 100,
+                    BigIntegerField(),
+                ),
+            )
 
         return queryset
 

@@ -51,6 +51,22 @@ class ProfileSerializer(serializers.ModelSerializer):
         read_only_fields = ('user',)
 
 
+class CurrentUserSerializer(serializers.ModelSerializer):
+    has_shop = serializers.BooleanField(read_only=True)
+    can_join_couriers = serializers.SerializerMethodField()
+
+    class Meta:
+        model = User
+        fields = ('id', 'username', 'email', 'role', 'is_staff', 'has_shop', 'can_join_couriers')
+        read_only_fields = fields
+
+    def get_can_join_couriers(self, user) -> bool:
+        return not (
+            user.has_shop or user.is_staff or user.is_superuser
+            or user.role in (User.Role.ADMIN, User.Role.COURIER)
+        )
+
+
 class UserAdminSerializer(serializers.ModelSerializer):
     class Meta:
         model = User

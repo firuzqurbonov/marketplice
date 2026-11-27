@@ -38,10 +38,30 @@ class RegistrationTests(APITestCase):
         )
 
         self.assertEqual(self.client.get('/api/products/').status_code, 200)
+        current_user = self.client.get('/account/me/')
+        self.assertEqual(current_user.status_code, 200)
+        self.assertEqual(current_user.data['id'], user.pk)
+        self.assertEqual(current_user.data['role'], 'customer')
+        self.assertFalse(current_user.data['has_shop'])
+        self.assertTrue(current_user.data['can_join_couriers'])
         profile = self.client.get('/account/profile/')
         self.assertEqual(profile.status_code, 200)
         self.assertEqual(profile.data['user'], 'customer')
         self.assertFalse(Shop.objects.filter(owner=user).exists())
+
+    def test_current_user_reports_actual_role_independently_of_shop_ownership(self):
+        self.assertEqual(self.client.get('/account/me/').status_code, 401)
+        seller = User.objects.create_user(
+            username='seller', email='seller@example.com', role=User.Role.SELLER,
+        )
+        self.client.force_authenticate(seller)
+        response = self.client.get('/account/me/')
+        self.assertEqual(response.data['role'], 'seller')
+        self.assertFalse(response.data['has_shop'])
+        Shop.objects.create(owner=seller, name='Closed shop', is_active=False)
+        response = self.client.get('/account/me/')
+        self.assertTrue(response.data['has_shop'])
+        self.assertFalse(response.data['can_join_couriers'])
 
 
 class AdminUserTests(APITestCase):
