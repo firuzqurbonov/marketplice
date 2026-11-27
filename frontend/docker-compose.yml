@@ -1,0 +1,9 @@
+# Use together with the existing root docker-compose.yml.
+# Compose resolves this context relative to the first (root) Compose file.
+services:
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:3000:80"

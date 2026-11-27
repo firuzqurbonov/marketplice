@@ -1,0 +1,10 @@
+.myvenv/
+.venv/
+.git/
+__pycache__/
+*.py[cod]
+*.sqlite3
+*.sqlite3-*
+.env
+.env.*
+media/
